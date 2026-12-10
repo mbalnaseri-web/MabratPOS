@@ -15,6 +15,7 @@ import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
 import android.provider.MediaStore;
+import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -27,6 +28,11 @@ import android.widget.Toast;
 
 import androidx.webkit.WebViewAssetLoader;
 
+import com.google.zxing.integration.android.IntentIntegrator;
+import com.google.zxing.integration.android.IntentResult;
+
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
@@ -38,6 +44,8 @@ import java.nio.charset.StandardCharsets;
  * - AndroidBridge.print()    -> Android print system (choose RawBT -> built-in printer).
  * - AndroidBridge.saveFile() -> writes backups to Download/Mabrat.
  * - File inputs (photos, backup import) open the system picker.
+ * - AndroidBridge.scan()       -> camera barcode scanner; result goes to window.onScan(code).
+ * - AndroidBridge.saveBinary() -> writes PDFs (sticker sheets) to Download/Mabrat and opens them.
  */
 public class MainActivity extends Activity {
 
@@ -115,6 +123,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == IntentIntegrator.REQUEST_CODE) {
+            IntentResult r = IntentIntegrator.parseActivityResult(requestCode, resultCode, data);
+            if (r != null && r.getContents() != null) {
+                web.evaluateJavascript("window.onScan&&window.onScan(" + JSONObject.quote(r.getContents()) + ")", null);
+            }
+            return;
+        }
         if (requestCode == FILE_REQ && fileCallback != null) {
             fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
             fileCallback = null;
@@ -161,12 +176,26 @@ public class MainActivity extends Activity {
         pm.print("وصل مبرات التضامن", adapter, attrs);
     }
 
+    private void doScan() {
+        IntentIntegrator it = new IntentIntegrator(this);
+        it.setPrompt("وجّه الكاميرا على باركود الصندوق");
+        it.setBeepEnabled(true);
+        it.setOrientationLocked(false);
+        it.initiateScan();
+    }
+
+    private Uri lastUri;
+
     private String writeDownload(String name, String content) throws Exception {
-        byte[] data = content.getBytes(StandardCharsets.UTF_8);
+        return writeBytes(name, content.getBytes(StandardCharsets.UTF_8), "application/json");
+    }
+
+    private String writeBytes(String name, byte[] data, String mime) throws Exception {
+        lastUri = null;
         if (Build.VERSION.SDK_INT >= 29) {
             ContentValues v = new ContentValues();
             v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
-            v.put(MediaStore.MediaColumns.MIME_TYPE, "application/json");
+            v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
             v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Mabrat");
             Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
             if (uri == null) throw new Exception("insert failed");
@@ -174,6 +203,7 @@ public class MainActivity extends Activity {
                 if (o == null) throw new Exception("open failed");
                 o.write(data);
             }
+            lastUri = uri;
             return "Download/Mabrat/" + name;
         } else {
             File dir = new File(Environment.getExternalStoragePublicDirectory(
@@ -192,6 +222,28 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void print() { runOnUiThread(MainActivity.this::doPrint); }
+
+        @JavascriptInterface
+        public void scan() { runOnUiThread(MainActivity.this::doScan); }
+
+        @JavascriptInterface
+        public String saveBinary(String name, String base64, String mime) {
+            try {
+                String path = writeBytes(name, Base64.decode(base64, Base64.DEFAULT), mime);
+                final Uri u = lastUri;
+                if (u != null) runOnUiThread(() -> {
+                    try {
+                        Intent v = new Intent(Intent.ACTION_VIEW);
+                        v.setDataAndType(u, mime);
+                        v.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(Intent.createChooser(v, "فتح الملف"));
+                    } catch (Exception ignored) { }
+                });
+                return path;
+            } catch (Exception e) {
+                return "ERROR: " + e.getMessage();
+            }
+        }
 
         @JavascriptInterface
         public String saveFile(String name, String content) {

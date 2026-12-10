@@ -182,6 +182,7 @@ function vHome(){const t=today(),mine=db.receipts.filter(r=>r.agentId===me.id&&r
  const list=db.receipts.slice().reverse().filter(r=>{const d=donor(r.donorId);return match(r.no,d&&d.name,d&&d.no,d&&d.phone)}).slice(0,50);
  $('view').innerHTML=`<div class="acts">
  <button class="act main" onclick="rcKafala()"><span>🤲</span>وصل كفالة يتيم</button>
+ <button class="act main" style="background:#1e3a8a" onclick="scanBox()"><span>📷</span>مسح باركود صندوق</button>
  <button class="act o" onclick="rcSimple('box')"><span>📦</span>وصل صندوق</button>
  <button class="act b" onclick="rcSimple('general')"><span>💵</span>تبرع عام</button>
  <button class="act v" onclick="rcSimple('sadaqa')"><span>🕌</span>صدقة / زكاة / نذر</button>
@@ -198,6 +199,7 @@ function rItem(r){const d=donor(r.donorId)||{};return`<div class="item" onclick=
 function vDonors(){let l=db.donors.filter(d=>match(d.name,d.no,d.phone,d.area,d.boxNo));if(flt!=='all')l=l.filter(d=>d.roles[flt]);if(onlyMine)l=l.filter(d=>d.agentId===me.id);
  $('view').innerHTML=`<div class="card"><div class="row" style="margin-bottom:8px"><h3 style="margin:0">المتبرعين (${db.donors.length})</h3><button class="btn sm" style="flex:0;white-space:nowrap" onclick="donorForm()">+ متبرع جديد</button></div>
  ${searchBox('بحث بالاسم أو الرقم أو الهاتف أو المنطقة...')}${chips([['all','الكل'],['sponsor','الكفلاء'],['box','أصحاب الصناديق'],['general','متبرعين']])}${mineChip()}
+ <button class="btn s w sm" style="margin-bottom:8px" onclick="stickersSheet()">🏷️ طباعة ستيكرات باركود الصناديق</button>
  ${l.length?l.slice(0,200).map(dItem).join(''):'<div class="empty">لا يوجد متبرعين</div>'}</div>`;bindSearch()}
 function dItem(d){const b=donorBal(d);return`<div class="item" onclick="donorView('${d.id}')"><div><div class="n">${esc(d.name)}${Object.keys(ROLE).filter(r=>d.roles[r]).map(r=>`<span class="tag ${r==='box'?'o':r==='general'?'b':''}">${ROLE[r]}</span>`).join('')}</div>
  <div class="sub">${d.no} • ${esc(d.phone||'')} ${d.area?'• '+esc(d.area):''}</div></div>${b>0?`<div class="amt r">${fmt(b)}</div>`:''}</div>`}
@@ -220,7 +222,7 @@ function donorForm(id,cb,preRole){const d=id?donor(id):{roles:{[preRole||'sponso
  if(id)$('dDel').onclick=()=>{if(db.receipts.some(r=>r.donorId===id)||db.kafalat.some(k=>k.donorId===id))return alert('لا يمكن حذف متبرع لديه وصولات أو كفالات');askPin(()=>{if(!confirm('حذف المتبرع نهائياً؟'))return;db.donors=db.donors.filter(x=>x.id!==id);save();closeAll();render()})}}
 function donorView(id){const d=donor(id),ks=db.kafalat.filter(k=>k.donorId===id),rs=db.receipts.filter(r=>r.donorId===id).reverse(),a=agent(d.agentId);
  openSheet(esc(d.name),`<div class="sub">${d.no} • ${esc(d.phone||'')} ${Object.keys(ROLE).filter(r=>d.roles[r]).map(r=>`<span class="tag">${ROLE[r]}</span>`).join('')}</div>
- <div class="sub">${esc(d.area||'')} ${d.addr?'— '+esc(d.addr):''}</div><div class="sub">${d.boxNo?'صندوق رقم '+esc(d.boxNo)+' • ':''}المندوب: ${esc(a?a.name:'-')}</div>
+ <div class="sub">${esc(d.area||'')} ${d.addr?'— '+esc(d.addr):''}</div><div class="sub">${d.boxNo?'صندوق رقم '+esc(d.boxNo)+' <span style="direction:ltr;display:inline-block">('+esc(boxCode(d.boxNo))+')</span> • ':''}المندوب: ${esc(a?a.name:'-')}</div>
  ${d.note?`<div class="sub">📝 ${esc(d.note)}</div>`:''}
  <div class="stats" style="margin-top:10px"><div class="stat" style="background:#f9fafb"><span>مجموع ما دفعه</span><b>${fmt(donorPaid(d))}</b></div><div class="stat" style="background:#f9fafb"><span>المتبقي عليه</span><b style="color:var(--r)">${fmt(donorBal(d))}</b></div></div>
  <div class="row"><button class="btn sm" onclick="rcKafala('${id}')">وصل كفالة</button><button class="btn sm o" onclick="rcSimple('${d.roles.box?'box':'general'}','${id}')">وصل آخر</button><button class="btn s sm" onclick="kafalaForm(null,'${id}')">+ كفالة</button></div>
@@ -457,6 +459,67 @@ function testMenu(){openSheet('🧪 طباعة تجريبية',`<div class="sub"
  <button class="act o" onclick="testPrint('box')"><span>📦</span>وصل صندوق</button>
  <button class="act b" onclick="testDaily()"><span>📋</span>تقرير يومي</button></div>`)}
 
+/* ---------- barcode: boxes scanning + sticker sheets ---------- */
+const C128='212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 114131 311141 411131 211412 211214 211232 2331112'.split(' ');
+const bcPrefix=()=>(db.settings.bcPrefix||'MT-');
+const normC=s=>String(s||'').trim().toUpperCase().replace(/\s+/g,'');
+function boxCode(no){no=String(no||'').trim();return /^\d+$/.test(no)?bcPrefix()+no.padStart(4,'0'):normC(no)}
+function c128mods(t){const v=[104];for(const ch of String(t)){const c=ch.charCodeAt(0);if(c<32||c>126)throw new Error('حرف غير مدعوم بالباركود');v.push(c-32)}
+ let s=104;for(let i=1;i<v.length;i++)s+=v[i]*i;v.push(s%103);v.push(106);const m=[];
+ for(const x of v){const p=C128[x];for(let i=0;i<p.length;i++)for(let k=0;k<+p[i];k++)m.push(i%2===0)}return m}
+function drawBars(ctx,t,x,y,w,h){const m=c128mods(t),u=Math.max(1,Math.floor(w/m.length)),ox=x+Math.floor((w-u*m.length)/2);ctx.fillStyle='#000';
+ for(let i=0;i<m.length;){if(!m[i]){i++;continue}let j=i;while(j<m.length&&m[j])j++;ctx.fillRect(ox+i*u,y,(j-i)*u,h);i=j}}
+function boxDonors(){return db.donors.filter(d=>d.roles&&d.roles.box&&String(d.boxNo||'').trim())}
+function findBoxDonor(code){const c=normC(code);if(!c)return null;const plain=c.replace(/^[A-Z]+-?/,'').replace(/^0+/,'');
+ return boxDonors().find(d=>boxCode(d.boxNo)===c)||boxDonors().find(d=>normC(d.boxNo)===c)||(plain?boxDonors().find(d=>normC(d.boxNo).replace(/^0+/,'')===plain):null)}
+function scanBox(){if(window.AndroidBridge&&typeof AndroidBridge.scan==='function'){AndroidBridge.scan();return}
+ openSheet('📷 مسح باركود صندوق',`<div class="sub">امسح الباركود بالقارئ أو اكتب رقم الصندوق.</div><input id="scIn" autocomplete="off" style="direction:ltr;text-align:center;font-size:20px"><button class="btn w" style="margin-top:12px" id="scOk">بحث</button>`);
+ const go=()=>{const v=$('scIn').value;closeSheet();onScan(v)};$('scOk').onclick=go;$('scIn').onkeydown=e=>{if(e.key==='Enter')go()};setTimeout(()=>{const x=$('scIn');x&&x.focus()},100)}
+window.onScan=function(code){code=String(code||'').trim();if(!code||!me||!me.id)return;const d=findBoxDonor(code);
+ if(d){closeAll();view='home';shell();rcSimple('box',d.id);return}
+ openSheet('صندوق غير مسجل',`<div>ما لگينا صاحب صندوق بالباركود <b style="direction:ltr;display:inline-block">${esc(code)}</b></div>
+ <div class="sub">إذا هذا صندوق جديد، سجّل صاحبه هسه ويتربط بهذا الرقم.</div><button class="btn w" style="margin-top:12px" id="scNew">+ تسجيل صاحب صندوق</button><button class="btn s w" style="margin-top:8px" onclick="scanBox()">📷 مسح مرة ثانية</button>`);
+ $('scNew').onclick=()=>{const no=normC(code).replace(/^[A-Z]+-?/,'').replace(/^0+(?=\d)/,'');closeAll();donorForm(null,nid=>{closeSheet();render();rcSimple('box',nid)},'box');const b=$('dBox');if(b)b.value=no}};
+(()=>{let buf='',last=0;document.addEventListener('keydown',e=>{if(e.target.closest&&e.target.closest('input,textarea,select'))return;const n=performance.now();if(n-last>80)buf='';last=n;
+ if(e.key==='Enter'){if(buf.length>=3){e.preventDefault();onScan(buf)}buf='';return}if(e.key.length===1)buf+=e.key})})();
+
+const SHEETS={'24':{n:'24 ستيكر (3×8) 70×37',cols:3,rows:8,w:70,h:37,top:0.5,left:0,gx:0,gy:0},'21':{n:'21 ستيكر (3×7) 70×42.4',cols:3,rows:7,w:70,h:42.4,top:0,left:0,gx:0,gy:0},
+ '40':{n:'40 ستيكر (4×10) 52.5×29.7',cols:4,rows:10,w:52.5,h:29.7,top:0,left:0,gx:0,gy:0},'65':{n:'65 ستيكر (5×13) 38.1×21.2',cols:5,rows:13,w:38.1,h:21.2,top:10.7,left:4.7,gx:2.5,gy:0}};
+function stickersSheet(){const L=boxDonors().sort((a,b)=>(+a.boxNo||0)-(+b.boxNo||0)),sel=new Set(L.map(d=>d.id));
+ openSheet('🏷️ ستيكرات باركود الصناديق',`<div class="sub">ورقة ستيكر A4. الملف يتحفظ PDF بمجلد Download/Mabrat وتطبعه أو تدزه للحاسبة.</div>
+ <label>نوع الورقة</label><select id="stP">${Object.entries(SHEETS).map(([k,p])=>`<option value="${k}">${p.n}</option>`).join('')}</select>
+ <div class="row"><div><label>ابدأ من الستيكر رقم</label><input id="stS" type="number" inputmode="numeric" value="1"></div><div><label>نسخ لكل صندوق</label><input id="stC" type="number" inputmode="numeric" value="1"></div></div>
+ <label>الصناديق (${L.length})</label><input id="stQ" placeholder="فلترة بالرقم أو الاسم..."><div class="row" style="margin-top:6px"><button class="btn s sm" id="stAll">الكل</button><button class="btn s sm" id="stNone">ولا واحد</button></div>
+ <div id="stL" style="max-height:38vh;overflow:auto;margin-top:6px"></div>
+ <button class="btn w" style="margin-top:12px" id="stGo">📄 حفظ ورقة الستيكرات PDF</button><div class="sub" id="stInfo"></div>`);
+ const draw=()=>{const s=$('stQ').value.trim().toLowerCase();$('stL').innerHTML=L.filter(d=>!s||[d.boxNo,d.name,d.area].join(' ').toLowerCase().includes(s)).map(d=>`<label class="chk"><input type="checkbox" data-s="${d.id}" ${sel.has(d.id)?'checked':''}> <b>${esc(d.boxNo)}</b> ${esc(d.name)} <span class="sub" style="direction:ltr">${esc(boxCode(d.boxNo))}</span></label>`).join('')||'<div class="empty">ماكو أصحاب صناديق عندهم رقم صندوق</div>';$('stInfo').textContent=sel.size+' صندوق محدد'};
+ $('stP').value='24';$('stQ').oninput=draw;$('stL').onchange=e=>{const id=e.target.dataset.s;if(id){e.target.checked?sel.add(id):sel.delete(id);$('stInfo').textContent=sel.size+' صندوق محدد'}};
+ $('stAll').onclick=()=>{L.forEach(d=>sel.add(d.id));draw()};$('stNone').onclick=()=>{sel.clear();draw()};draw();
+ $('stGo').onclick=async()=>{const list=[],c=Math.max(1,+$('stC').value||1);L.filter(d=>sel.has(d.id)).forEach(d=>{for(let i=0;i<c;i++)list.push(d)});if(!list.length)return alert('حدد صناديق أول');
+  $('stGo').disabled=true;$('stInfo').textContent='جاري التجهيز...';try{const pdf=await stickerPdf(list,SHEETS[$('stP').value],Math.max(1,+$('stS').value||1));await savePdf('ستيكرات_الصناديق_'+today()+'.pdf',pdf)}catch(e){alert('تعذر إنشاء الملف: '+(e.message||e))}$('stGo').disabled=false;$('stInfo').textContent=sel.size+' صندوق محدد'}}
+function drawSticker(x,d,X,Y,w,h,sc){const code=boxCode(d.boxNo),pd=Math.min(w,h)*.07,small=h/sc<25;x.save();x.direction='rtl';x.textAlign='center';x.fillStyle='#0f2b5b';
+ const th=small?0:h*.17;if(!small){x.font=`700 ${th*.78}px G,Tahoma`;x.fillText('مبرات التضامن - صندوق صدقات',X+w/2,Y+pd+th*.75,w-2*pd)}
+ const by=Y+pd+th+(small?0:h*.03),bh=h*(small?.58:.44);drawBars(x,code,X+pd*1.6,by,w-pd*3.2,bh);
+ x.fillStyle='#000';const ty=by+bh+h*.14;x.font=`700 ${h*(small?.15:.12)}px G,Tahoma`;x.fillText(`رقم ${d.boxNo}  •  ${code}`,X+w/2,ty,w-2*pd);
+ if(!small){x.font=`500 ${h*.09}px G,Tahoma`;x.fillStyle='#333';x.fillText(d.name||'',X+w/2,Math.min(ty+h*.12,Y+h-pd*.5),w-2*pd)}x.restore()}
+async function stickerPdf(list,l,start){try{await document.fonts.load('700 20px G')}catch(e){}const per=l.cols*l.rows,S=10,pages=[];let slot=(start-1)%per,cv=null,x=null;
+ const flush=()=>{if(cv){const u=cv.toDataURL('image/jpeg',.92),b=atob(u.split(',')[1]),a=new Uint8Array(b.length);for(let i=0;i<b.length;i++)a[i]=b.charCodeAt(i);pages.push({a,w:cv.width,h:cv.height});cv=null}};
+ for(const d of list){if(!cv){cv=document.createElement('canvas');cv.width=210*S;cv.height=297*S;x=cv.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,cv.width,cv.height)}
+  const col=slot%l.cols,row=Math.floor(slot/l.cols);drawSticker(x,d,(210-l.left-l.w-col*(l.w+l.gx))*S,(l.top+row*(l.h+l.gy))*S,l.w*S,l.h*S,S);
+  if(++slot>=per){flush();slot=0}}flush();return jpegPdf(pages)}
+function jpegPdf(pages){const enc=new TextEncoder(),parts=[],offs=[];let len=0;const add=p=>{const b=typeof p==='string'?enc.encode(p):p;parts.push(b);len+=b.length};
+ const obj=(n,body)=>{offs[n]=len;add(n+' 0 obj\n');body.forEach(add);add('\nendobj\n')};const N=pages.length,W=595.28,H=841.89;
+ add('%PDF-1.4\n');obj(1,['<< /Type /Catalog /Pages 2 0 R >>']);obj(2,[`<< /Type /Pages /Count ${N} /Kids [${pages.map((p,i)=>(3+i*3)+' 0 R').join(' ')}] >>`]);
+ pages.forEach((p,i)=>{const o=3+i*3,c=`q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`;
+  obj(o,[`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im0 ${o+2} 0 R >> >> /Contents ${o+1} 0 R >>`]);
+  obj(o+1,[`<< /Length ${c.length} >>\nstream\n${c}\nendstream`]);
+  obj(o+2,[`<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.a.length} >>\nstream\n`,p.a,'\nendstream'])});
+ const n=3+N*3,xs=len;add(`xref\n0 ${n}\n0000000000 65535 f \n`);for(let i=1;i<n;i++)add(String(offs[i]).padStart(10,'0')+' 00000 n \n');
+ add(`trailer\n<< /Size ${n} /Root 1 0 R >>\nstartxref\n${xs}\n%%EOF`);const out=new Uint8Array(len);let k=0;parts.forEach(b=>{out.set(b,k);k+=b.length});return out}
+async function savePdf(name,bytes){if(window.AndroidBridge&&typeof AndroidBridge.saveBinary==='function'){let s='';for(let i=0;i<bytes.length;i+=0x8000)s+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000));
+  const r=AndroidBridge.saveBinary(name,btoa(s),'application/pdf');alert(r.startsWith('ERROR')?'تعذر حفظ الملف: '+r:'تم حفظ الملف في:\n'+r);return}
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));a.download=name;document.body.appendChild(a);a.click();a.remove()}
+
 /* ---------- settings (manager) ---------- */
 function openSettings(){askPin(()=>{const s=db.settings,p=s.prices;
  openSheet('⚙️ الإعدادات (المدير)',`
@@ -465,6 +528,7 @@ function openSettings(){askPin(()=>{const s=db.settings,p=s.prices;
  <div class="row"><div><label>كفالة شهر</label><input id="sMon" type="number" inputmode="numeric" value="${p.month}"></div><div><label>كفالة سنة</label><input id="sYear" type="number" inputmode="numeric" value="${p.year}"></div></div>
  <div class="sub" id="sSpo"></div>
  <label>اسم الفرع</label><input id="sBr" value="${esc(s.branch)}">
+ <label>بادئة باركود الصناديق</label><input id="sBc" value="${esc(s.bcPrefix||'MT-')}" style="direction:ltr;text-align:right">
  <button class="btn w" style="margin-top:12px" id="sSave">حفظ الإعدادات</button>
  <div class="sec">المندوبين</div><div id="sAg"></div><button class="btn s w sm" style="margin-top:6px" onclick="agentForm()">+ إضافة مندوب</button>
  <div class="sec">رمز المدير</div><div class="row"><input id="sPin" type="password" inputmode="numeric" placeholder="رمز جديد"><button class="btn s" style="flex:0" id="sPinB">تغيير</button></div>
@@ -476,7 +540,7 @@ function openSettings(){askPin(()=>{const s=db.settings,p=s.prices;
  const spoU=()=>{const n=Math.max(1,Math.round((+$('sMon').value||0)/(+$('sSh').value||1)));$('sSpo').textContent=`كفالة اليتيم الكاملة = ${n} سهم`};['sSh','sMon'].forEach(i=>$(i).oninput=spoU);spoU();drawAgents();
  $('sPinB').onclick=()=>{const v=$('sPin').value.trim();if(v.length<4)return alert('الرمز 4 أرقام على الأقل');s.managerPin=v;save();alert('تم تغيير رمز المدير');$('sPin').value=''};
  $('sSave').onclick=()=>{const np={share:+$('sSh').value,day:+$('sDay').value,month:+$('sMon').value,year:+$('sYear').value};if(Object.values(np).some(v=>!(v>0)))return alert('كل الأسعار لازم تكون أكبر من صفر');
-  s.branch=$('sBr').value.trim();const changed=['day','month','year'].some(x=>np[x]!==p[x])||np.share!==p.share;const old={...p};
+  s.branch=$('sBr').value.trim();s.bcPrefix=($('sBc').value.trim().toUpperCase().replace(/[^A-Z0-9-]/g,''))||'MT-';const changed=['day','month','year'].some(x=>np[x]!==p[x])||np.share!==p.share;const old={...p};
   const apply=mode=>{s.prices=np;if(mode==='apply'){db.kafalat.filter(k=>k.mode==='ongoing'&&kActive(k)).forEach(k=>{const from=addPer(k.start,k.per,charges(k).length);const a=kDefAmount(k.per,k.shares,1);k.prices=k.prices.filter(x=>x.from<from);k.prices.push({from,amount:a})})}save();closeAll();shell();alert('تم حفظ الإعدادات')};
   const ongoing=db.kafalat.filter(k=>k.mode==='ongoing'&&kActive(k)).length;
   if(changed&&ongoing){const el=openSheet('تغيير الأسعار',`<div>توجد <b>${ongoing}</b> كفالة مستمرة فعّالة. شنو تريد يصير بيها؟</div>
