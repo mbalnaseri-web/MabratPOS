@@ -68,6 +68,7 @@ public class MainActivity extends Activity {
     // hidden WebView used to render receipts for the built-in printer
     private static final int PRINT_CSS_W = 192;   // CSS px; captured at 384 dots (58mm head)
     private static final int PRINT_DOTS = 384;
+    private static final int TAIL_DOTS = 136;     // ~17mm of blank paper after the receipt
     private WebView pw;
     private boolean pwReady = false;
     private String pendingHtml = null;
@@ -229,7 +230,9 @@ public class MainActivity extends Activity {
         String shell = "<!DOCTYPE html><html dir=\"rtl\" lang=\"ar\"><head><meta charset=\"utf-8\">"
                 + "<meta name=\"viewport\" content=\"width=" + PRINT_CSS_W + "\"><style>" + css
                 + "\nhtml,body{margin:0;padding:0;background:#fff}"
-                + "#print{display:block!important;width:" + PRINT_CSS_W + "px!important;margin:0!important;padding:2px 0 4px!important}"
+                + "#print{display:block!important;width:" + PRINT_CSS_W + "px!important;margin:0!important;padding:2px 0 4px!important;-webkit-text-stroke:.22px #000}"
+                // thermal heads print only black: no grey text or borders, slightly thicker strokes
+                + "#print,#print *{color:#000!important;border-color:#000!important}"
                 + "</style></head><body><div id=\"print\"></div><script>"
                 + "function render(h){var p=document.getElementById('print');p.innerHTML=h;"
                 + "var im=[].slice.call(p.querySelectorAll('img'));"
@@ -271,16 +274,18 @@ public class MainActivity extends Activity {
             Canvas c = new Canvas(full);
             c.drawColor(Color.WHITE);
             pw.draw(c);
-            int outH = Math.max(1, Math.round(h * (float) PRINT_DOTS / w));
-            Bitmap sc = Bitmap.createScaledBitmap(full, PRINT_DOTS, outH, true);
+            int contentH = Math.max(1, Math.round(h * (float) PRINT_DOTS / w));
+            int outH = contentH + TAIL_DOTS;   // blank tail so the end of the receipt clears the tear bar
+            Bitmap sc = Bitmap.createScaledBitmap(full, PRINT_DOTS, contentH, true);
             full.recycle();
             int[] px = new int[PRINT_DOTS * outH];
-            sc.getPixels(px, 0, PRINT_DOTS, 0, 0, PRINT_DOTS, outH);
+            java.util.Arrays.fill(px, Color.WHITE);
+            sc.getPixels(px, 0, PRINT_DOTS, 0, 0, PRINT_DOTS, contentH);
             sc.recycle();
-            for (int i = 0; i < px.length; i++) {
+            for (int i = 0; i < PRINT_DOTS * contentH; i++) {
                 int p = px[i];
                 int lum = (Color.red(p) * 299 + Color.green(p) * 587 + Color.blue(p) * 114) / 1000;
-                px[i] = lum < 150 ? Color.BLACK : Color.WHITE;
+                px[i] = lum < 190 ? Color.BLACK : Color.WHITE;
             }
             mono = Bitmap.createBitmap(px, PRINT_DOTS, outH, Bitmap.Config.ARGB_8888);
         } catch (Throwable e) {
@@ -318,19 +323,33 @@ public class MainActivity extends Activity {
             Object o = open.invoke(pm);
             if (o instanceof Integer && (Integer) o != 0) return "تعذر فتح طابعة الجهاز";
             try {
-                try { cls.getMethod("setGrayLevel", int.class).invoke(pm, 1); } catch (Throwable ignored) { }
+                try { cls.getMethod("setGrayLevel", int.class).invoke(pm, 2); } catch (Throwable ignored) { }
                 int ok = constant(cls, "PRNSTS_OK", 0);
+                int busy = constant(cls, "PRNSTS_BUSY", -9999);
+                Method status = null;
+                try { status = cls.getMethod("getStatus"); } catch (Throwable ignored) { }
                 int chunk = 1000;
                 for (int y = 0; y < b.getHeight(); y += chunk) {
                     int hh = Math.min(chunk, b.getHeight() - y);
                     Bitmap part = Bitmap.createBitmap(b, 0, y, PRINT_DOTS, hh);
+                    // wait for the previous part to finish before sending the next one
+                    for (int t = 0; status != null && t < 60; t++) {
+                        Object cur = status.invoke(pm);
+                        if (!(cur instanceof Integer) || (Integer) cur != busy) break;
+                        Thread.sleep(100);
+                    }
                     setup.invoke(pm, PRINT_DOTS, -1);
                     draw.invoke(pm, part, 0, 0);
-                    Object r = page.invoke(pm, 0);
-                    int st = r instanceof Integer ? (Integer) r : ok;
+                    int st = ok;
+                    for (int tries = 0; tries < 30; tries++) {
+                        Object r = page.invoke(pm, 0);
+                        st = r instanceof Integer ? (Integer) r : ok;
+                        if (st != busy) break;
+                        Thread.sleep(200);
+                    }
                     if (st != ok) return statusText(cls, st);
                 }
-                try { cls.getMethod("paperFeed", int.class).invoke(pm, 12); } catch (Throwable ignored) { }
+                try { cls.getMethod("paperFeed", int.class).invoke(pm, 20); } catch (Throwable ignored) { }
             } finally {
                 close.invoke(pm);
             }
