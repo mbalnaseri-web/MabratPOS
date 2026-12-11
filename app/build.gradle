@@ -10,8 +10,8 @@ android {
         applicationId 'org.mabrat.pos'
         minSdk 21
         targetSdk 34
-        versionCode 2
-        versionName '1.1'
+        versionCode 3
+        versionName '1.2'
     }
 
     // fixed signing key so each new APK installs over the old one (keeps the data on the device)

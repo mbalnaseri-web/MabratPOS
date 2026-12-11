@@ -401,7 +401,10 @@ function viewReceipt(id){const r=db.receipts.find(x=>x.id===id),d=donor(r.donorI
  if(!r.void)$('rVoid').onclick=()=>askPin(()=>{const why=prompt('سبب إلغاء الوصل:');if(why===null)return;r.void=true;r.voidReason=why;r.voidDate=today();save();closeAll();render()},'إلغاء الوصل يحتاج رمز المدير')}
 
 /* ---------- printing ---------- */
-function doPrint(html){$('print').innerHTML=html;const imgs=[...$('print').querySelectorAll('img')];Promise.all(imgs.map(i=>i.complete?1:new Promise(r=>{i.onload=i.onerror=r}))).then(()=>document.fonts.ready).then(()=>setTimeout(()=>{if(window.AndroidBridge)AndroidBridge.print();else window.print()},150))}
+function doPrint(html){$('print').innerHTML=html;const imgs=[...$('print').querySelectorAll('img')];Promise.all(imgs.map(i=>i.complete?1:new Promise(r=>{i.onload=i.onerror=r}))).then(()=>document.fonts.ready).then(()=>setTimeout(()=>{if(!window.AndroidBridge)return window.print();
+ if(db.settings.printMode!=='dialog'&&typeof AndroidBridge.printDirect==='function'){if(!window.__ps){AndroidBridge.printSetup(printCss());window.__ps=1}AndroidBridge.printDirect($('print').innerHTML)}else AndroidBridge.print()},150))}
+function printCss(){const out=[];for(const ss of document.styleSheets){let rs;try{rs=ss.cssRules}catch(e){continue}for(const r of rs){if(r.type===5)out.push(r.cssText);else if(r.media&&/print/.test(r.media.mediaText))for(const x of r.cssRules)if(!/body>\*/.test(x.selectorText||''))out.push(x.cssText)}}return out.join('\n')}
+window.onPrintResult=m=>alert(m);
 function printReceipt(id,smp){const r=smp?smp.r:db.receipts.find(x=>x.id===id),d=smp?smp.d:(donor(r.donorId)||{}),a=smp?smp.a:(agent(r.agentId)||{});
  let money='';if(r.type==='inkind')money=`<div class="box"><table>${r.items.map(i=>`<tr><td>${esc(i.name)}</td><td>${esc(i.qty)}</td></tr>`).join('')}</table></div>`;
  else if(r.type==='kafala')money=`<div class="box"><table><tr><td>المبلغ</td><td>${fmt(r.required)} د.ع</td></tr><tr class="big"><td>الواصل</td><td>${fmt(r.paid)} د.ع</td></tr><tr><td>المتبقي</td><td>${fmt(r.remaining)} د.ع</td></tr></table></div><div class="w">${wordsIQD(r.paid)}</div>`;
@@ -528,6 +531,7 @@ function openSettings(){askPin(()=>{const s=db.settings,p=s.prices;
  <div class="row"><div><label>كفالة شهر</label><input id="sMon" type="number" inputmode="numeric" value="${p.month}"></div><div><label>كفالة سنة</label><input id="sYear" type="number" inputmode="numeric" value="${p.year}"></div></div>
  <div class="sub" id="sSpo"></div>
  <label>اسم الفرع</label><input id="sBr" value="${esc(s.branch)}">
+ <label>طريقة الطباعة</label><select id="sPm"><option value="direct" ${s.printMode!=='dialog'?'selected':''}>مباشرة على طابعة الجهاز</option><option value="dialog" ${s.printMode==='dialog'?'selected':''}>عن طريق نافذة الطباعة (RawBT)</option></select>
  <label>بادئة باركود الصناديق</label><input id="sBc" value="${esc(s.bcPrefix||'MT-')}" style="direction:ltr;text-align:right">
  <button class="btn w" style="margin-top:12px" id="sSave">حفظ الإعدادات</button>
  <div class="sec">المندوبين</div><div id="sAg"></div><button class="btn s w sm" style="margin-top:6px" onclick="agentForm()">+ إضافة مندوب</button>
@@ -540,7 +544,7 @@ function openSettings(){askPin(()=>{const s=db.settings,p=s.prices;
  const spoU=()=>{const n=Math.max(1,Math.round((+$('sMon').value||0)/(+$('sSh').value||1)));$('sSpo').textContent=`كفالة اليتيم الكاملة = ${n} سهم`};['sSh','sMon'].forEach(i=>$(i).oninput=spoU);spoU();drawAgents();
  $('sPinB').onclick=()=>{const v=$('sPin').value.trim();if(v.length<4)return alert('الرمز 4 أرقام على الأقل');s.managerPin=v;save();alert('تم تغيير رمز المدير');$('sPin').value=''};
  $('sSave').onclick=()=>{const np={share:+$('sSh').value,day:+$('sDay').value,month:+$('sMon').value,year:+$('sYear').value};if(Object.values(np).some(v=>!(v>0)))return alert('كل الأسعار لازم تكون أكبر من صفر');
-  s.branch=$('sBr').value.trim();s.bcPrefix=($('sBc').value.trim().toUpperCase().replace(/[^A-Z0-9-]/g,''))||'MT-';const changed=['day','month','year'].some(x=>np[x]!==p[x])||np.share!==p.share;const old={...p};
+  s.branch=$('sBr').value.trim();s.printMode=$('sPm').value;s.bcPrefix=($('sBc').value.trim().toUpperCase().replace(/[^A-Z0-9-]/g,''))||'MT-';const changed=['day','month','year'].some(x=>np[x]!==p[x])||np.share!==p.share;const old={...p};
   const apply=mode=>{s.prices=np;if(mode==='apply'){db.kafalat.filter(k=>k.mode==='ongoing'&&kActive(k)).forEach(k=>{const from=addPer(k.start,k.per,charges(k).length);const a=kDefAmount(k.per,k.shares,1);k.prices=k.prices.filter(x=>x.from<from);k.prices.push({from,amount:a})})}save();closeAll();shell();alert('تم حفظ الإعدادات')};
   const ongoing=db.kafalat.filter(k=>k.mode==='ongoing'&&kActive(k)).length;
   if(changed&&ongoing){const el=openSheet('تغيير الأسعار',`<div>توجد <b>${ongoing}</b> كفالة مستمرة فعّالة. شنو تريد يصير بيها؟</div>

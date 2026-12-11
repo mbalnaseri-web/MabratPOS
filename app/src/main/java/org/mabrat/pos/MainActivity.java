@@ -7,6 +7,9 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -24,7 +27,10 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.Toast;
+
+import java.lang.reflect.Method;
 
 import androidx.webkit.WebViewAssetLoader;
 
@@ -41,7 +47,10 @@ import java.nio.charset.StandardCharsets;
 /**
  * Wraps the offline agent app (assets/index.html) in a WebView.
  * - Serves the page from https://appassets.androidplatform.net so IndexedDB works reliably.
- * - AndroidBridge.print()    -> Android print system (choose RawBT -> built-in printer).
+ * - AndroidBridge.printDirect(html) -> renders the receipt in a hidden WebView and prints it on the
+ *   built-in printer of Urovo POS devices (android.device.PrinterManager, called by reflection).
+ *   If that printer is not there, it falls back to print().
+ * - AndroidBridge.print()    -> Android print system (e.g. RawBT).
  * - AndroidBridge.saveFile() -> writes backups to Download/Mabrat.
  * - File inputs (photos, backup import) open the system picker.
  * - AndroidBridge.scan()       -> camera barcode scanner; result goes to window.onScan(code).
@@ -54,15 +63,27 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
+    private WebViewAssetLoader loader;
+
+    // hidden WebView used to render receipts for the built-in printer
+    private static final int PRINT_CSS_W = 192;   // CSS px; captured at 384 dots (58mm head)
+    private static final int PRINT_DOTS = 384;
+    private WebView pw;
+    private boolean pwReady = false;
+    private String pendingHtml = null;
+    private volatile boolean printing = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        WebView.enableSlowWholeDocumentDraw();
+        FrameLayout root = new FrameLayout(this);
         web = new WebView(this);
-        setContentView(web);
+        root.addView(web, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(root);
 
-        final WebViewAssetLoader loader = new WebViewAssetLoader.Builder()
+        loader = new WebViewAssetLoader.Builder()
                 .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
                 .build();
 
@@ -176,6 +197,167 @@ public class MainActivity extends Activity {
         pm.print("وصل مبرات التضامن", adapter, attrs);
     }
 
+    /* ---------- direct printing (Urovo built-in printer) ---------- */
+    private void setupPrintView(String css) {
+        if (pw != null) return;
+        pw = new WebView(this);
+        WebSettings ps = pw.getSettings();
+        ps.setJavaScriptEnabled(true);
+        ps.setTextZoom(100);
+        pw.setBackgroundColor(Color.WHITE);
+        pw.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return loader.shouldInterceptRequest(request.getUrl());
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                pwReady = true;
+                if (pendingHtml != null) {
+                    String h = pendingHtml;
+                    pendingHtml = null;
+                    renderForPrint(h);
+                }
+            }
+        });
+        pw.addJavascriptInterface(new PrintCb(), "PB");
+        float d = getResources().getDisplayMetrics().density;
+        FrameLayout root = (FrameLayout) web.getParent();
+        // sits behind the app's WebView, so it is rendered but never seen
+        root.addView(pw, 0, new FrameLayout.LayoutParams((int) (PRINT_CSS_W * d), (int) (600 * d)));
+        String shell = "<!DOCTYPE html><html dir=\"rtl\" lang=\"ar\"><head><meta charset=\"utf-8\">"
+                + "<meta name=\"viewport\" content=\"width=" + PRINT_CSS_W + "\"><style>" + css
+                + "\nhtml,body{margin:0;padding:0;background:#fff}"
+                + "#print{display:block!important;width:" + PRINT_CSS_W + "px!important;margin:0!important;padding:2px 0 4px!important}"
+                + "</style></head><body><div id=\"print\"></div><script>"
+                + "function render(h){var p=document.getElementById('print');p.innerHTML=h;"
+                + "var im=[].slice.call(p.querySelectorAll('img'));"
+                + "Promise.all(im.map(function(i){return i.complete?1:new Promise(function(r){i.onload=i.onerror=r})}))"
+                + ".then(function(){return document.fonts.ready}).then(function(){setTimeout(function(){PB.ready(Math.ceil(p.getBoundingClientRect().height))},120)})}"
+                + "</script></body></html>";
+        pw.loadDataWithBaseURL("https://appassets.androidplatform.net/assets/", shell, "text/html", "utf-8", null);
+    }
+
+    private void printDirect(String html) {
+        if (printing) { toJs("الطابعة مشغولة، انتظر لحظة"); return; }
+        printing = true;
+        if (pw == null || !pwReady) { pendingHtml = html; return; }
+        renderForPrint(html);
+    }
+
+    private void renderForPrint(String html) {
+        pw.evaluateJavascript("render(" + JSONObject.quote(html) + ")", null);
+    }
+
+    private class PrintCb {
+        @JavascriptInterface
+        public void ready(final int cssHeight) {
+            runOnUiThread(() -> {
+                float d = getResources().getDisplayMetrics().density;
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pw.getLayoutParams();
+                lp.height = Math.max(10, (int) Math.ceil(cssHeight * d) + 2);
+                pw.setLayoutParams(lp);
+                pw.postDelayed(MainActivity.this::captureAndPrint, 450);
+            });
+        }
+    }
+
+    private void captureAndPrint() {
+        Bitmap mono;
+        try {
+            int w = pw.getWidth(), h = pw.getHeight();
+            Bitmap full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(full);
+            c.drawColor(Color.WHITE);
+            pw.draw(c);
+            int outH = Math.max(1, Math.round(h * (float) PRINT_DOTS / w));
+            Bitmap sc = Bitmap.createScaledBitmap(full, PRINT_DOTS, outH, true);
+            full.recycle();
+            int[] px = new int[PRINT_DOTS * outH];
+            sc.getPixels(px, 0, PRINT_DOTS, 0, 0, PRINT_DOTS, outH);
+            sc.recycle();
+            for (int i = 0; i < px.length; i++) {
+                int p = px[i];
+                int lum = (Color.red(p) * 299 + Color.green(p) * 587 + Color.blue(p) * 114) / 1000;
+                px[i] = lum < 150 ? Color.BLACK : Color.WHITE;
+            }
+            mono = Bitmap.createBitmap(px, PRINT_DOTS, outH, Bitmap.Config.ARGB_8888);
+        } catch (Throwable e) {
+            printing = false;
+            toJs("تعذر تجهيز الوصل للطباعة: " + e.getMessage());
+            return;
+        }
+        final Bitmap b = mono;
+        new Thread(() -> {
+            String err = printUrovo(b);
+            printing = false;
+            if ("NO_PRINTER".equals(err)) {
+                runOnUiThread(this::doPrint);   // not a Urovo device: use the print dialog
+            } else if (err != null) {
+                toJs(err);
+            }
+        }).start();
+    }
+
+    /** Prints on Urovo's built-in printer. Returns null when printed, NO_PRINTER, or an Arabic error. */
+    private String printUrovo(Bitmap b) {
+        Class<?> cls;
+        Object pm;
+        try {
+            cls = Class.forName("android.device.PrinterManager");
+            pm = cls.getConstructor().newInstance();
+        } catch (Throwable e) {
+            return "NO_PRINTER";
+        }
+        try {
+            Method open = cls.getMethod("open"), close = cls.getMethod("close");
+            Method setup = cls.getMethod("setupPage", int.class, int.class);
+            Method draw = cls.getMethod("drawBitmap", Bitmap.class, int.class, int.class);
+            Method page = cls.getMethod("printPage", int.class);
+            Object o = open.invoke(pm);
+            if (o instanceof Integer && (Integer) o != 0) return "تعذر فتح طابعة الجهاز";
+            try {
+                try { cls.getMethod("setGrayLevel", int.class).invoke(pm, 1); } catch (Throwable ignored) { }
+                int ok = constant(cls, "PRNSTS_OK", 0);
+                int chunk = 1000;
+                for (int y = 0; y < b.getHeight(); y += chunk) {
+                    int hh = Math.min(chunk, b.getHeight() - y);
+                    Bitmap part = Bitmap.createBitmap(b, 0, y, PRINT_DOTS, hh);
+                    setup.invoke(pm, PRINT_DOTS, -1);
+                    draw.invoke(pm, part, 0, 0);
+                    Object r = page.invoke(pm, 0);
+                    int st = r instanceof Integer ? (Integer) r : ok;
+                    if (st != ok) return statusText(cls, st);
+                }
+                try { cls.getMethod("paperFeed", int.class).invoke(pm, 12); } catch (Throwable ignored) { }
+            } finally {
+                close.invoke(pm);
+            }
+            return null;
+        } catch (Throwable e) {
+            Throwable c = e.getCause() != null ? e.getCause() : e;
+            return "خطأ بالطابعة: " + c;
+        }
+    }
+
+    private static int constant(Class<?> cls, String name, int def) {
+        try { return cls.getField(name).getInt(null); } catch (Throwable e) { return def; }
+    }
+
+    private static String statusText(Class<?> cls, int st) {
+        if (st == constant(cls, "PRNSTS_OUT_OF_PAPER", -9999)) return "الطابعة خالصة الورق، بدّل الرول";
+        if (st == constant(cls, "PRNSTS_OVER_HEAT", -9999)) return "الطابعة حارة، انتظر شوية وأعد الطباعة";
+        if (st == constant(cls, "PRNSTS_UNDER_VOLTAGE", -9999)) return "البطارية واطية، اشحن الجهاز وأعد الطباعة";
+        if (st == constant(cls, "PRNSTS_BUSY", -9999)) return "الطابعة مشغولة، أعد الطباعة";
+        return "الطابعة رجعت خطأ رقم " + st;
+    }
+
+    private void toJs(String msg) {
+        runOnUiThread(() -> web.evaluateJavascript(
+                "window.onPrintResult?onPrintResult(" + JSONObject.quote(msg) + "):alert(" + JSONObject.quote(msg) + ")", null));
+    }
+
     private void doScan() {
         IntentIntegrator it = new IntentIntegrator(this);
         it.setPrompt("وجّه الكاميرا على باركود الصندوق");
@@ -222,6 +404,17 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void print() { runOnUiThread(MainActivity.this::doPrint); }
+
+        @JavascriptInterface
+        public void printSetup(final String css) { runOnUiThread(() -> setupPrintView(css)); }
+
+        @JavascriptInterface
+        public void printDirect(final String html) { runOnUiThread(() -> MainActivity.this.printDirect(html)); }
+
+        @JavascriptInterface
+        public boolean hasDirectPrinter() {
+            try { Class.forName("android.device.PrinterManager"); return true; } catch (Throwable e) { return false; }
+        }
 
         @JavascriptInterface
         public void scan() { runOnUiThread(MainActivity.this::doScan); }
